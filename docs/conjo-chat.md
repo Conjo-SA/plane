@@ -14,6 +14,7 @@ do projeto como widget do Element.
 | `CONJO_CHAT_BOT_USER`       | `tasks`                        | Localpart do bot (padrão `tasks`).                                    |
 | `CONJO_CHAT_BOT_PASSWORD`   | (segredo)                      | Senha do bot, a mesma de `CONJO_TASKS_BOT_PASSWORD` no Synapse.       |
 | `CONJO_CHAT_SERVER_NAME`    | `chat.conjosa.com.br`          | `server_name` do Synapse (padrão `chat.conjosa.com.br`).              |
+| `CONJO_CHAT_ROOM_INVITES`   | `conjo,raphael`                | Quem é convidado para toda sala nova. Sem ela, criar sala dá erro.    |
 | `TASKS_PUBLIC_URL`          | `https://tasks.conjosa.com.br` | Base dos links para tarefas e board. Padrão: `WEB_URL`.               |
 
 Sem `CONJO_CHAT_HOMESERVER_URL` ou `CONJO_CHAT_BOT_PASSWORD` a integração fica
@@ -25,7 +26,11 @@ desligada e a tela do projeto mostra "Chat não configurado neste servidor".
    (`POST /api/workspaces/<slug>/projects/<id>/chat-integration/create-room/`)
    faz login como `@tasks:<server_name>` e cria a sala `Tasks · <IDENT>` com
    alias `#tasks-<ident>` (sem alias se ele já existir), sem criptografia, sem
-   federação, pública no diretório interno; todos os membros conversam e só moderadores mudam as configurações. "Recriar/atualizar sala" também libera a escrita em salas criadas quando eram só de avisos.
+   federação e só por convite, fora do diretório. Quem está em
+   `CONJO_CHAT_ROOM_INVITES` é convidado na criação. Todos os membros conversam e
+   convidam; só moderadores mudam as configurações.
+   "Recriar/atualizar sala" aplica as mesmas regras nas salas antigas: fecha as que
+   eram públicas e libera a escrita e o convite para os membros.
    A sala recebe o estado `br.com.conjosa.tasks.project` e o widget
    `conjo_tasks_board` apontando para o board. Repetir a ação numa sala já
    criada apenas reaplica nome, tópico, estado e widget.
@@ -60,8 +65,9 @@ cabeçalho.
   só o aviso "criou".
 - Comentários editados ou apagados, prioridade, datas e etiquetas não geram
   avisos.
-- A sala não convida os membros do projeto: quem quiser acompanhar entra pelo
-  diretório de salas ou pelo link exibido na configuração.
+- A sala não convida os membros do projeto, só quem está em
+  `CONJO_CHAT_ROOM_INVITES`. Os demais precisam ser convidados por alguém da sala;
+  o link exibido na configuração só abre para quem já foi convidado.
 - Se o bot for removido da sala ou a sala for apagada no chat, os envios
   falham (registrados no log) até um admin clicar em criar sala de novo, o que
   cria uma sala nova quando o bot não tem mais acesso à antiga.

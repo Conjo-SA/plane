@@ -58,6 +58,14 @@ def bot_user_id():
     return f"@{settings.CONJO_CHAT_BOT_USER}:{settings.CONJO_CHAT_SERVER_NAME}"
 
 
+def room_invites():
+    """Full Matrix IDs of who is invited to every new project room."""
+    return [
+        name if name.startswith("@") else f"@{name}:{settings.CONJO_CHAT_SERVER_NAME}"
+        for name in settings.CONJO_CHAT_ROOM_INVITES
+    ]
+
+
 def room_url(room_id):
     if not room_id or not settings.CONJO_CHAT_WEB_URL:
         return None
@@ -214,11 +222,17 @@ def _put_state(room_id, event_type, content, state_key=""):
     )
 
 
-def _open_room_to_members(room_id):
-    """Let every member post in rooms created when they were notice-only (events_default 50)."""
+def _apply_room_access(room_id):
+    """Make an existing room match the new ones: invite-only, and every member can post and invite.
+
+    Older rooms were public (any chat account could join and read the history), kept invites to
+    moderators (only the bot) and, at first, were notice-only.
+    """
+    _put_state(room_id, "m.room.join_rules", {"join_rule": "invite"})
     power_levels = matrix_request("GET", f"/_matrix/client/v3/rooms/{_q(room_id)}/state/m.room.power_levels/")
-    if power_levels.get("events_default", 0) > 0:
+    if power_levels.get("events_default", 0) > 0 or power_levels.get("invite", 0) > 0:
         power_levels["events_default"] = 0
+        power_levels["invite"] = 0
         _put_state(room_id, "m.room.power_levels", power_levels)
 
 
@@ -235,7 +249,7 @@ def create_project_room(project, room_id=None):
             _put_state(room_id, "m.room.topic", {"topic": topic})
             _put_state(room_id, PROJECT_STATE_EVENT, project_state)
             _put_state(room_id, WIDGET_STATE_EVENT, widget, state_key=WIDGET_ID)
-            _open_room_to_members(room_id)
+            _apply_room_access(room_id)
             return room_id, name
         except MatrixRetryableError:
             raise
@@ -246,18 +260,26 @@ def create_project_room(project, room_id=None):
                 raise
             logger.warning("conjo_chat: room %s unusable (%s), creating a new one", room_id, e)
 
+    invites = room_invites()
+    if not invites:
+        # The room would be invite-only with nobody but the bot inside.
+        raise MatrixError("defina CONJO_CHAT_ROOM_INVITES com quem deve ser convidado para a sala")
+
     body = {
         "name": name,
         "topic": topic,
-        "preset": "public_chat",
-        "visibility": "public",
+        # Invite-only: a chat account must not be enough to read a client's project.
+        "preset": "private_chat",
+        "visibility": "private",
+        "invite": invites,
         "creation_content": {"m.federate": False},
         "room_alias_name": f"tasks-{project.identifier.lower()}",
         # The bot is the room creator: Synapse already gives it power 100 (and in
         # room version 12+ creators may not appear in "users" at all).
         "power_level_content_override": {
-            # Every member can talk in the room; changing its settings stays with moderators.
+            # Every member can talk in the room and invite; changing its settings stays with moderators.
             "events_default": 0,
+            "invite": 0,
             "users_default": 0,
         },
         "initial_state": [

@@ -161,6 +161,7 @@ export const ConjoChatSettings = observer(function ConjoChatSettings(props: Prop
           <p className="mt-1 text-caption-md-regular text-tertiary">
             Crie uma sala no Conjo Chat para este projeto. O bot Tasks publica nela os avisos de tarefas criadas,
             mudanças de estado, atribuições e comentários, e a sala ganha um painel com o board do projeto.
+            Só entra quem for convidado por alguém da sala.
           </p>
           <Button
             className="mt-4"
