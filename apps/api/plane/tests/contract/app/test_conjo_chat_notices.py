@@ -517,3 +517,48 @@ class TestHardening:
         edit = content_of(matrix[1])
         assert edit["m.mentions"] == {}
         assert edit["m.new_content"]["m.mentions"] == {"room": True}
+
+
+@pytest.mark.contract
+class TestRoomAccess:
+    """Project rooms are invite-only: a chat account alone must not open a client's project."""
+
+    @pytest.fixture
+    def fake_project(self):
+        return SimpleNamespace(id="p1", identifier="MAN", name="Manutenção", workspace=SimpleNamespace(slug="conjosa"))
+
+    def test_new_room_is_invite_only_and_invites_the_configured_people(self, settings, fake_project):
+        settings.CONJO_CHAT_ROOM_INVITES = ["conjo", "@raphael:chat.conjosa.com.br"]
+        with mock.patch.object(conjo_chat, "matrix_request", return_value={"room_id": ROOM}) as request:
+            assert conjo_chat.create_project_room(fake_project) == (ROOM, "Tasks · MAN")
+        body = request.call_args.kwargs["json"]
+        assert body["preset"] == "private_chat" and body["visibility"] == "private"
+        assert body["invite"] == ["@conjo:chat.conjosa.com.br", "@raphael:chat.conjosa.com.br"]
+        assert body["power_level_content_override"]["invite"] == 0
+
+    def test_new_room_without_invites_is_refused(self, settings, fake_project):
+        settings.CONJO_CHAT_ROOM_INVITES = []
+        with mock.patch.object(conjo_chat, "matrix_request") as request:
+            with pytest.raises(MatrixError, match="CONJO_CHAT_ROOM_INVITES"):
+                conjo_chat.create_project_room(fake_project)
+        request.assert_not_called()
+
+    def test_refresh_closes_an_old_public_room_and_keeps_its_other_powers(self, settings, fake_project):
+        settings.CONJO_CHAT_ROOM_INVITES = []
+        sent = {}
+
+        def request(method, path, json=None):
+            if method == "GET":
+                return {"events_default": 0, "invite": 50, "ban": 50, "users": {"@ana:x": 50}}
+            sent[path.split("/state/")[1].split("/")[0]] = json
+            return {}
+
+        with mock.patch.object(conjo_chat, "matrix_request", side_effect=request):
+            assert conjo_chat.create_project_room(fake_project, room_id=ROOM) == (ROOM, "Tasks · MAN")
+        assert sent["m.room.join_rules"] == {"join_rule": "invite"}
+        assert sent["m.room.power_levels"] == {
+            "events_default": 0,
+            "invite": 0,
+            "ban": 50,
+            "users": {"@ana:x": 50},
+        }

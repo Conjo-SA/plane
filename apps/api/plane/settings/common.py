@@ -449,6 +449,11 @@ CONJO_CHAT_WEB_URL = (os.environ.get("CONJO_CHAT_WEB_URL") or CONJO_CHAT_HOMESER
 CONJO_CHAT_BOT_USER = os.environ.get("CONJO_CHAT_BOT_USER") or "tasks"
 CONJO_CHAT_BOT_PASSWORD = os.environ.get("CONJO_CHAT_BOT_PASSWORD") or ""
 CONJO_CHAT_SERVER_NAME = os.environ.get("CONJO_CHAT_SERVER_NAME") or "chat.conjosa.com.br"
+# Who is invited when a project room is created (localparts, comma separated). Rooms are
+# invite-only, so without this list nobody but the bot could ever get in.
+CONJO_CHAT_ROOM_INVITES = [
+    name.strip() for name in (os.environ.get("CONJO_CHAT_ROOM_INVITES") or "").split(",") if name.strip()
+]
 # Public base URL of this Plane instance, used to build links sent to the chat.
 TASKS_PUBLIC_URL = (os.environ.get("TASKS_PUBLIC_URL") or WEB_URL or "https://tasks.conjosa.com.br").rstrip("/")
 
