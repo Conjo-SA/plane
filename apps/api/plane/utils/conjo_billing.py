@@ -359,7 +359,7 @@ def approved_budgets(issue):
 
 
 @transaction.atomic
-def debit_for_estimate(issue, hours, approved_by_email="", on=None, budget=None):
+def debit_for_estimate(issue, hours, approved_by_email="", on=None, budget=None, note_suffix=""):
     """Debit an approved estimate (evolution only). Idempotent per estimate.
 
     A work item can have several approved estimates; each one is debited once (``budget``). Without
@@ -402,7 +402,7 @@ def debit_for_estimate(issue, hours, approved_by_email="", on=None, budget=None)
         budget=budget,
         allocations=allocations,
         approved_by_email=approved_by_email or "",
-        note=f"Orçamento de {format_minutes(int(hours * 60))} aprovado{who}",
+        note=f"Orçamento de {format_minutes(int(hours * 60))} aprovado{who}{note_suffix}",
     )
     excess = hours - consumed
     if excess > 0:
@@ -421,8 +421,11 @@ def debit_for_estimate(issue, hours, approved_by_email="", on=None, budget=None)
 
 
 @transaction.atomic
-def reverse_debit(debit, note="", on=None):
-    """Give a debit's hours back to its lots (the ones still valid). Returns the reversal entry."""
+def reverse_debit(debit, note="", on=None, restore=True):
+    """Give a debit's hours back to its lots (the ones still valid). Returns the reversal entry.
+
+    ``restore=False`` records the reversal without giving anything back (a contract no longer active).
+    """
     from plane.db.models import HourLedgerEntry
 
     on = on or today()
@@ -430,7 +433,7 @@ def reverse_debit(debit, note="", on=None):
     if debit.kind != HourLedgerEntry.DEBIT or debit.reversals.exists():
         return None
     restored = ZERO
-    for allocation in debit.allocations or []:
+    for allocation in (debit.allocations or []) if restore else []:
         lot = HourLedgerEntry.objects.select_for_update().filter(pk=allocation.get("lot")).first()
         if lot is None or (lot.expires_on and lot.expires_on < on):
             continue
@@ -812,6 +815,114 @@ def resync_issue_client(issue, on=None):
         for budget in approved_budgets(issue):
             debit_for_estimate(issue, budget.estimated_hours, budget.approved_by_email or "", on=on, budget=budget)
     return open_debit(issue)
+
+
+class ProjectMoveBlocked(Exception):
+    """A project cannot change client: nothing was changed and the message says why (shown to the user)."""
+
+
+def hours_to_follow(project_ids, client):
+    """Open debits of another client that must follow the projects when they become ``client``'s.
+
+    Only work items that take their client from the project (no ``IssueClient``) and are not maintenance
+    or internal work. Debits already on a contract of ``client`` stay put, so a project that leaves a client
+    and comes back to it changes nothing. Debits reversed before (by hand, a courtesy) are not open and
+    are never charged again.
+    """
+    from plane.db.models import HourLedgerEntry, IssueClient, IssueWorkKind
+
+    if not project_ids:
+        return HourLedgerEntry.objects.none()
+    not_billable = IssueWorkKind.objects.filter(kind__in=(IssueWorkKind.MAINTENANCE, IssueWorkKind.INTERNAL)).values(
+        "issue_id"
+    )
+    return (
+        HourLedgerEntry.objects.filter(
+            kind=HourLedgerEntry.DEBIT, reversals__isnull=True, issue__project_id__in=list(project_ids)
+        )
+        .exclude(contract__client_id=client.id)
+        .exclude(issue_id__in=IssueClient.objects.values("issue_id"))
+        .exclude(issue_id__in=not_billable)
+        .order_by("created_at")
+    )
+
+
+def _estimate_of(debit):
+    """Hours the debit stands for: its approved estimate or, for a debit without one, what it consumed
+    plus the excess still recorded for it."""
+    from plane.db.models import HourLedgerEntry
+
+    if debit.budget is not None:
+        return debit.budget.estimated_hours
+    excess = (
+        HourLedgerEntry.objects.filter(
+            contract_id=debit.contract_id, kind=HourLedgerEntry.EXCESS, issue_id=debit.issue_id, budget__isnull=True
+        ).aggregate(total=Sum("hours"))["total"]
+        or ZERO
+    )
+    return -debit.hours + excess
+
+
+@transaction.atomic
+def move_project_hours(project_ids, client, on=None):
+    """The projects became ``client``'s: the open debits of their work items move to its package (MAN-408).
+
+    Must run in the same transaction that links the projects to ``client`` (the new debit finds the
+    contract through the project). For each debit of another client:
+
+    - the old package gets a reversal: the hours go back only to lots still valid; what was taken from a
+      lot already expired, or from a contract no longer active, is lost (business decision of 21/12/2026);
+    - the new package is debited the same estimate, from its lots that expire first (excess as usual).
+
+    Without an active contract on ``client`` nothing can receive the hours: raises ``ProjectMoveBlocked``
+    and the caller's transaction rolls back. Returns ``[(old_debit, reversal, new_debit), ...]``.
+    """
+    from plane.db.models import ClientContract, HourLedgerEntry
+
+    on = on or today()
+    pending = list(hours_to_follow(project_ids, client).values_list("pk", "contract_id"))
+    if not pending:
+        return []
+    target = active_contract(client, on)
+    if target is None:
+        raise ProjectMoveBlocked(
+            f"O cliente {client.name} não tem contrato ativo. Os chamados deste projeto têm horas debitadas "
+            "de outro cliente, que precisam passar para o pacote do novo: cadastre o contrato do cliente "
+            "antes de trocar o projeto. Nada foi alterado."
+        )
+    # Every package involved is locked up front, always in the same order: two moves in opposite
+    # directions wait for each other instead of deadlocking halfway.
+    contract_ids = sorted({str(contract_id) for _, contract_id in pending} | {str(target.id)})
+    list(ClientContract.objects.select_for_update().filter(pk__in=contract_ids).order_by("pk").values_list("pk"))
+    moved = []
+    for pk, _ in pending:
+        debit = HourLedgerEntry.objects.select_for_update().filter(pk=pk).first()
+        if debit is None or debit.reversals.exists():
+            # Reversed by someone else while this move waited for the lock.
+            continue
+        old = debit.contract
+        in_force = old.is_active and active_contract(old.client, on) == old
+        hours = _estimate_of(debit)
+        if in_force:
+            note = f"Projeto passou para {client.name}: horas devolvidas aos lotes ainda válidos"
+        else:
+            note = f"Projeto passou para {client.name}: o contrato {old.name} não está ativo, as horas não voltam"
+        reversal = reverse_debit(debit, note=note, on=on, restore=in_force)
+        new_debit = debit_for_estimate(
+            debit.issue,
+            hours,
+            debit.approved_by_email or "",
+            on=on,
+            budget=debit.budget,
+            note_suffix=f" (projeto vindo de {old.client.name})",
+        )
+        if new_debit is None:
+            # Never leave the hours reversed on one side and not charged on the other.
+            raise ProjectMoveBlocked(
+                f"Não foi possível debitar o chamado {debit.issue_id} no pacote de {client.name}. Nada foi alterado."
+            )
+        moved.append((debit, reversal, new_debit))
+    return moved
 
 
 def portal_package(project_id, email):

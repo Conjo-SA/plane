@@ -665,27 +665,51 @@ class ClientProjectsEndpoint(BaseAPIView):
         client = _get_client(slug, client_id)
         if client is None:
             return Response(NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
-        error = set_client_projects(client, request.data.get("project_ids") or [])
+        error = set_client_projects(
+            client, request.data.get("project_ids") or [], transfer=request.data.get("transfer") is True
+        )
         if error:
             return _error(error)
         return Response(_client(client, detail=True))
 
 
-def set_client_projects(client, raw_ids):
-    """Replace the client's projects (same workspace; a project belongs to one client). Returns an error or None."""
+def set_client_projects(client, raw_ids, transfer=False):
+    """Replace the client's projects (same workspace; a project belongs to one client). Returns an error or None.
+
+    A project of another client is refused unless ``transfer``: then it changes client in this same
+    operation. Whenever a project becomes this client's, the open debits of its work items move to this
+    client's package in the same transaction (``billing.move_project_hours``); without an active contract
+    here that move is blocked and nothing changes. Leaving a client moves no hours: they stay with the
+    client that approved them until the project gets a new one.
+    """
     if not isinstance(raw_ids, list) or not all(is_valid_uuid(str(p)) for p in raw_ids):
         return "Lista de projetos inválida."
-    projects = list(Project.objects.filter(workspace_id=client.workspace_id, pk__in=[str(p) for p in raw_ids]))
-    taken = ClientProject.objects.filter(project__in=projects).exclude(client=client).select_related("client")
-    if taken:
-        names = ", ".join(f"{link.project.identifier} ({link.client.name})" for link in taken)
-        return f"Projeto já ligado a outro cliente: {names}."
-    with transaction.atomic():
-        ClientProject.objects.filter(client=client).exclude(project__in=projects).delete()
-        existing = set(ClientProject.objects.filter(client=client).values_list("project_id", flat=True))
-        for project in projects:
-            if project.id not in existing:
-                ClientProject.objects.create(client=client, project=project, workspace_id=client.workspace_id)
+    ids = [str(p) for p in raw_ids]
+    try:
+        with transaction.atomic():
+            # The projects' rows are the lock: two changes of client of the same project run one at a time.
+            projects = list(
+                Project.objects.select_for_update().filter(workspace_id=client.workspace_id, pk__in=ids).order_by("pk")
+            )
+            taken = list(
+                ClientProject.objects.filter(project__in=projects)
+                .exclude(client=client)
+                .select_related("client", "project")
+            )
+            if taken and not transfer:
+                names = ", ".join(f"{link.project.identifier} ({link.client.name})" for link in taken)
+                return f"Projeto já ligado a outro cliente: {names}. Para trocar o cliente, confirme a transferência."
+            ClientProject.objects.filter(client=client).exclude(project__in=projects).delete()
+            ClientProject.objects.filter(pk__in=[link.pk for link in taken]).delete()
+            existing = set(ClientProject.objects.filter(client=client).values_list("project_id", flat=True))
+            added = []
+            for project in projects:
+                if project.id not in existing:
+                    ClientProject.objects.create(client=client, project=project, workspace_id=client.workspace_id)
+                    added.append(project.id)
+            billing.move_project_hours(added, client)
+    except billing.ProjectMoveBlocked as error:
+        return str(error)
     return None
 
 

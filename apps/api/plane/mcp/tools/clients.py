@@ -628,26 +628,34 @@ def remove_client_contact(workspace_slug, client, contact):
     name="set_client_projects",
     description=(
         "Define quais projetos são do cliente (SUBSTITUI a lista; um projeto pertence a um cliente só). Os itens "
-        "desses projetos passam a contar para o cliente; [] desliga todos."
+        "desses projetos passam a contar para o cliente; [] desliga todos. Projeto de outro cliente só entra com "
+        "transfer=true: a troca é feita numa operação só e as horas já debitadas dos chamados passam para o pacote "
+        "deste cliente (o antigo recebe o estorno nos lotes ainda válidos; o que foi de lote vencido se perde). "
+        "Sem contrato ativo neste cliente, a troca é bloqueada e nada muda. Desligar um projeto não devolve horas."
     ),
     input_schema=_schema(
         {
             **_WORKSPACE_SLUG_PROPERTY,
             **_CLIENT_PROPERTY,
             "projects": _uuid_list_property("Identificadores ou UUIDs dos projetos"),
+            "transfer": {
+                "type": "boolean",
+                "default": False,
+                "description": "true confirma a troca de cliente dos projetos que hoje são de outro cliente",
+            },
         },
         ["workspace_slug", "client", "projects"],
     ),
     category="clients",
 )
-def set_client_projects(workspace_slug, client, projects):
+def set_client_projects(workspace_slug, client, projects, transfer=False):
     instance = _get_client(workspace_slug, client)
     if not isinstance(projects, list):
         raise MCPToolError("'projects' deve ser uma lista")
     if len(projects) > MAX_LIST_ITEMS:
         raise MCPToolError(f"'projects' aceita no máximo {MAX_LIST_ITEMS} itens")
     project_ids = [str(_get_project(workspace_slug, project).id) for project in projects]
-    error = billing_views.set_client_projects(instance, project_ids)
+    error = billing_views.set_client_projects(instance, project_ids, transfer=transfer is True)
     if error:
         raise MCPToolError(error)
     return billing_views._client(instance, detail=True)
