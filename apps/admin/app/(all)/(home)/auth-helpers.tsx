@@ -74,6 +74,10 @@ const errorCodeMessages: {
     message: () =>
       `Conta de usuário desativada. Entre em contato com ${SUPPORT_EMAIL ? SUPPORT_EMAIL : "o administrador"}.`,
   },
+  [EAdminAuthErrorCodes.RATE_LIMIT_EXCEEDED]: {
+    title: `Muitas tentativas`,
+    message: () => `Muitas tentativas de login. Aguarde um minuto e tente novamente.`,
+  },
 };
 
 export const authErrorHandler = (errorCode: EAdminAuthErrorCodes, email?: string): TAdminAuthErrorInfo | undefined => {
@@ -87,6 +91,7 @@ export const authErrorHandler = (errorCode: EAdminAuthErrorCodes, email?: string
     EAdminAuthErrorCodes.ADMIN_USER_ALREADY_EXIST,
     EAdminAuthErrorCodes.ADMIN_USER_DOES_NOT_EXIST,
     EAdminAuthErrorCodes.ADMIN_USER_DEACTIVATED,
+    EAdminAuthErrorCodes.RATE_LIMIT_EXCEEDED,
   ];
 
   if (bannerAlertErrorCodes.includes(errorCode))

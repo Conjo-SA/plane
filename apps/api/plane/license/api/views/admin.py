@@ -38,6 +38,7 @@ from plane.authentication.adapter.error import (
     AUTHENTICATION_ERROR_CODES,
     AuthenticationException,
 )
+from plane.authentication.rate_limit import authentication_throttle_allows
 from plane.utils.ip_address import get_client_ip
 from plane.utils.path_validator import get_safe_redirect_url
 
@@ -271,6 +272,18 @@ class InstanceAdminSignInEndpoint(View):
 
     @invalidate_cache(path="/api/instances/", user=False)
     def post(self, request):
+        # Limit password guesses per client IP
+        if not authentication_throttle_allows(request):
+            exc = AuthenticationException(
+                error_code=AUTHENTICATION_ERROR_CODES["RATE_LIMIT_EXCEEDED"],
+                error_message="RATE_LIMIT_EXCEEDED",
+            )
+            url = urljoin(
+                base_host(request=request, is_admin=True),
+                "?" + urlencode(exc.get_error_dict()),
+            )
+            return HttpResponseRedirect(url)
+
         # Check instance first
         instance = Instance.objects.first()
         if instance is None:

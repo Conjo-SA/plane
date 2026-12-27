@@ -6,6 +6,7 @@ import json
 import uuid
 import pytest
 from django.core.cache import cache
+from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -17,7 +18,7 @@ from plane.authentication.provider.credentials.magic_code import MagicCodeProvid
 from plane.authentication.rate_limit import AuthenticationThrottle
 from plane.db.models import User
 from plane.settings.redis import redis_instance
-from plane.license.models import Instance
+from plane.license.models import Instance, InstanceAdmin
 
 
 def _clear_auth_throttle_keys():
@@ -652,6 +653,99 @@ class TestAuthenticationThrottle:
             assert "RATE_LIMIT_EXCEEDED" not in response.url
 
             response = django_client.post(url, {"email": "throttle-up@plane.so", "code": "000000"}, follow=False)
+            assert "RATE_LIMIT_EXCEEDED" in response.url
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        "path", ["/auth/sign-in/", "/auth/spaces/sign-in/", "/api/instances/admins/sign-in/"]
+    )
+    def test_password_sign_in_throttled(self, django_client, setup_instance, path):
+        """Password sign-in stops checking credentials past the per-IP budget,
+        so not even the right password gets in (MAN-633)."""
+        user = User.objects.create(email="guess@plane.so", is_active=True)
+        user.set_password("Str0ng-Pass!42")
+        user.save()
+        InstanceAdmin.objects.create(user=user, instance=setup_instance)
+
+        with patch.object(AuthenticationThrottle, "rate", "2/minute"):
+            for _ in range(2):
+                response = django_client.post(path, {"email": user.email, "password": "wrong"}, follow=False)
+                assert response.status_code == 302
+                assert "AUTHENTICATION_FAILED" in response.url
+
+            response = django_client.post(path, {"email": user.email, "password": "Str0ng-Pass!42"}, follow=False)
+            assert response.status_code == 302
+            assert "RATE_LIMIT_EXCEEDED" in response.url
+            assert "_auth_user_id" not in django_client.session
+
+    @pytest.mark.django_db
+    def test_forged_forwarded_for_shares_the_budget(self, django_client, setup_instance):
+        """Changing X-Forwarded-For does not renew the budget; another real client has its own."""
+        path = "/api/instances/admins/sign-in/"
+        data = {"email": "nobody@plane.so", "password": "wrong"}
+
+        with patch.object(AuthenticationThrottle, "rate", "1/minute"):
+            response = django_client.post(
+                path, data, HTTP_X_REAL_IP="203.0.113.7", HTTP_X_FORWARDED_FOR="1.1.1.1, 203.0.113.7"
+            )
+            assert "RATE_LIMIT_EXCEEDED" not in response.url
+
+            response = django_client.post(
+                path, data, HTTP_X_REAL_IP="203.0.113.7", HTTP_X_FORWARDED_FOR="2.2.2.2, 203.0.113.7"
+            )
+            assert "RATE_LIMIT_EXCEEDED" in response.url
+
+            response = django_client.post(
+                path, data, HTTP_X_REAL_IP="203.0.113.8", HTTP_X_FORWARDED_FOR="1.1.1.1, 203.0.113.8"
+            )
+            assert "RATE_LIMIT_EXCEEDED" not in response.url
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("path", ["/auth/sign-in/", "/auth/spaces/sign-in/", "/api/instances/admins/sign-in/"])
+    def test_signed_in_user_is_throttled_too(self, django_client, setup_instance, path):
+        """A valid session does not lift the limit, not even when the regular
+        session value is replayed in the admin cookie."""
+        attacker = User.objects.create(email="attacker@plane.so", username="attacker", is_active=True)
+        django_client.force_login(attacker)
+        session_key = django_client.cookies[settings.SESSION_COOKIE_NAME].value
+        django_client.cookies[settings.ADMIN_SESSION_COOKIE_NAME] = session_key
+        data = {"email": "nobody@plane.so", "password": "wrong"}
+
+        with patch.object(AuthenticationThrottle, "rate", "2/minute"):
+            for _ in range(2):
+                response = django_client.post(path, data, follow=False)
+                assert "RATE_LIMIT_EXCEEDED" not in response.url
+                assert response.wsgi_request.user == attacker
+
+            response = django_client.post(path, data, follow=False)
+            assert "RATE_LIMIT_EXCEEDED" in response.url
+
+    @pytest.mark.django_db
+    def test_ipv6_clients_share_the_budget_of_their_prefix(self, django_client, setup_instance):
+        """Rotating addresses inside one /64 does not renew the budget."""
+        path = "/auth/sign-in/"
+        data = {"email": "nobody@plane.so", "password": "wrong"}
+
+        with patch.object(AuthenticationThrottle, "rate", "1/minute"):
+            response = django_client.post(path, data, HTTP_X_REAL_IP="2001:db8:1:1::1")
+            assert "RATE_LIMIT_EXCEEDED" not in response.url
+            response = django_client.post(path, data, HTTP_X_REAL_IP="2001:db8:1:1::2")
+            assert "RATE_LIMIT_EXCEEDED" in response.url
+            response = django_client.post(path, data, HTTP_X_REAL_IP="2001:db8:1:2::1")
+            assert "RATE_LIMIT_EXCEEDED" not in response.url
+
+    @pytest.mark.django_db
+    def test_ipv4_mapped_clients_have_their_own_budget(self, django_client, setup_instance):
+        """IPv4 clients in IPv6 notation are not merged into a single /64."""
+        path = "/auth/sign-in/"
+        data = {"email": "nobody@plane.so", "password": "wrong"}
+
+        with patch.object(AuthenticationThrottle, "rate", "1/minute"):
+            response = django_client.post(path, data, HTTP_X_REAL_IP="::ffff:203.0.113.7")
+            assert "RATE_LIMIT_EXCEEDED" not in response.url
+            response = django_client.post(path, data, HTTP_X_REAL_IP="::ffff:203.0.113.8")
+            assert "RATE_LIMIT_EXCEEDED" not in response.url
+            response = django_client.post(path, data, HTTP_X_REAL_IP="203.0.113.7")
             assert "RATE_LIMIT_EXCEEDED" in response.url
 
 
