@@ -20,6 +20,7 @@ from django.db.models import Prefetch
 
 # Module imports
 from plane.db.models import ExporterHistory, Issue, IssueComment, IssueRelation, IssueSubscriber
+from plane.settings.storage import signing_credentials
 from plane.utils.exception_logger import log_exception
 from plane.utils.porters.exporter import DataExporter
 from plane.utils.porters.serializers.issue import IssueExportSerializer
@@ -62,13 +63,14 @@ def upload_to_s3(zip_file: io.BytesIO, workspace_id: UUID, token_id: str, slug: 
         )
 
         # Generate presigned url for the uploaded file with different base
+        signing_key_id, signing_secret = signing_credentials(settings.AWS_ACCESS_KEY_ID, settings.AWS_SECRET_ACCESS_KEY)
         presign_s3 = boto3.client(
             "s3",
             endpoint_url=(
                 f"{settings.AWS_S3_URL_PROTOCOL}//{str(settings.AWS_S3_CUSTOM_DOMAIN).replace('/uploads', '')}/"
             ),
-            aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-            aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+            aws_access_key_id=signing_key_id,
+            aws_secret_access_key=signing_secret,
             config=Config(signature_version="s3v4"),
         )
 

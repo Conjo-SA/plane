@@ -267,3 +267,71 @@ class TestS3StorageMinioEndpoints:
         public = clients["https://tasks.example.com"]
         for method in ("copy_object", "upload_fileobj", "head_object", "delete_objects"):
             getattr(public, method).assert_not_called()
+
+    @patch.dict(
+        os.environ,
+        {**MINIO_ENV, "AWS_SIGNING_ACCESS_KEY_ID": "signer", "AWS_SIGNING_SECRET_ACCESS_KEY": "signer-secret"},
+        clear=True,
+    )
+    @patch("plane.settings.storage.boto3")
+    def test_browser_urls_are_signed_with_the_signing_key(self, mock_boto3):
+        self._storage(mock_boto3)
+
+        keys = {
+            call.kwargs["endpoint_url"]: (call.kwargs["aws_access_key_id"], call.kwargs["aws_secret_access_key"])
+            for call in mock_boto3.client.call_args_list
+        }
+        assert keys["https://tasks.example.com"] == ("signer", "signer-secret")
+        assert keys["http://plane-minio:9000"] == ("test-key", "test-secret")
+
+    @patch.dict(os.environ, {**MINIO_ENV, "AWS_SIGNING_ACCESS_KEY_ID": "signer"}, clear=True)
+    @patch("plane.settings.storage.boto3")
+    def test_incomplete_signing_key_is_ignored(self, mock_boto3):
+        self._storage(mock_boto3)
+
+        keys = {call.kwargs["aws_access_key_id"] for call in mock_boto3.client.call_args_list}
+        assert keys == {"test-key"}
+
+    @patch.dict(
+        os.environ,
+        {**MINIO_ENV, "AWS_SIGNING_ACCESS_KEY_ID": "signer", "AWS_SIGNING_SECRET_ACCESS_KEY": "signer-secret"},
+        clear=True,
+    )
+    def test_urls_without_request_are_signed_with_the_signing_key(self):
+        url = S3Storage().generate_presigned_url("ws/key")
+        assert "X-Amz-Credential=signer%2F" in url
+
+
+@pytest.mark.unit
+class TestS3StorageServedContentType:
+    """The browser gets a safe type or a generic download, whatever type the stored object carries"""
+
+    @staticmethod
+    def _params(**kwargs):
+        with patch.dict(os.environ, MINIO_ENV, clear=True), patch("plane.settings.storage.boto3") as mock_boto3:
+            S3Storage().generate_presigned_url("ws/key", filename="arquivo", **kwargs)
+            return mock_boto3.client.return_value.generate_presigned_url.call_args[1]["Params"]
+
+    @pytest.mark.parametrize("content_type", ["image/png", "IMAGE/PNG; charset=x", "application/pdf", "video/mp4"])
+    def test_safe_type_is_served_inline_with_that_type(self, content_type):
+        params = self._params(disposition="inline", content_type=content_type)
+        assert params["ResponseContentDisposition"].startswith("inline;")
+        assert params["ResponseContentType"] == content_type.split(";")[0].lower()
+
+    @pytest.mark.parametrize(
+        "content_type", ["text/html", "image/svg+xml", "text/xml", "text/javascript", "application/json", "", None]
+    )
+    def test_other_types_are_downloaded_as_generic_binary(self, content_type):
+        params = self._params(disposition="inline", content_type=content_type)
+        assert params["ResponseContentDisposition"].startswith("attachment;")
+        assert params["ResponseContentType"] == "application/octet-stream"
+
+    def test_download_keeps_a_safe_type(self):
+        params = self._params(disposition="attachment", content_type="image/png")
+        assert params["ResponseContentDisposition"].startswith("attachment;")
+        assert params["ResponseContentType"] == "image/png"
+
+    def test_default_is_a_download(self):
+        params = self._params()
+        assert params["ResponseContentDisposition"].startswith("attachment;")
+        assert params["ResponseContentType"] == "application/octet-stream"

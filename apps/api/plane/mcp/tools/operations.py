@@ -327,6 +327,7 @@ def list_work_item_attachments(workspace_slug, work_item):
                 object_name=asset.asset.name,
                 expiration=ATTACHMENT_URL_EXPIRATION,
                 disposition="attachment",
+                content_type=attributes.get("type"),
                 filename=attributes.get("name"),
             )
         except Exception:

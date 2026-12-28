@@ -24,6 +24,10 @@ class SessionMiddleware(MiddlewareMixin):
             session_key = request.COOKIES.get(settings.ADMIN_SESSION_COOKIE_NAME)
         else:
             session_key = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
+        # Session keys are only ASCII letters and digits: anything else cannot be a session and must not reach
+        # the database, which raises on some characters
+        if session_key and not (session_key.isascii() and session_key.isalnum()):
+            session_key = None
         request.session = self.SessionStore(session_key)
 
     def process_response(self, request, response):

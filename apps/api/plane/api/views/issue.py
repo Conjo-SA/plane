@@ -2144,6 +2144,7 @@ class IssueAttachmentDetailAPIEndpoint(BaseAPIView):
         presigned_url = storage.generate_presigned_url(
             object_name=asset.asset.name,
             disposition="attachment",
+            content_type=asset.attributes.get("type"),
             filename=asset.attributes.get("name"),
         )
         return HttpResponseRedirect(presigned_url)

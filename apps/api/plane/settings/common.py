@@ -591,24 +591,10 @@ ATTACHMENT_MIME_TYPES = [
     "text/markdown",
 ]
 
-# MIME types that browsers can execute as scripts when served inline.
-# These must always be served with Content-Disposition: attachment, even if they
-# somehow end up stored (e.g. uploaded before this restriction was added).
-SCRIPT_CAPABLE_MIME_TYPES: frozenset[str] = frozenset(
-    [
-        "image/svg+xml",  # SVG with onload / embedded <script> tags
-        "text/javascript",
-        "application/javascript",
-        "text/html",
-        "application/xhtml+xml",
-        "text/xml",
-        "application/xml",
-    ]
-)
-
 # Media the browser can render safely inline, so an attachment can be previewed
-# without being downloaded first. Deliberately excludes SVG and every other
-# script capable type listed above.
+# without being downloaded first. Every other type is served as a download with a
+# generic content type. Deliberately excludes SVG, HTML, XML and any other type that
+# can run scripts on the application's origin.
 PREVIEWABLE_MIME_TYPES: frozenset[str] = frozenset(
     [
         # images

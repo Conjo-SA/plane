@@ -11,9 +11,27 @@ import boto3
 from botocore.exceptions import ClientError
 from urllib.parse import quote
 
+# Django imports
+from django.conf import settings
+
 # Module imports
 from plane.utils.exception_logger import log_exception
 from storages.backends.s3boto3 import S3Boto3Storage
+
+
+def signing_credentials(access_key_id, secret_access_key):
+    """Key pair that signs browser URLs: AWS_SIGNING_* when both are set, the server's own pair otherwise"""
+    signing_key_id = os.environ.get("AWS_SIGNING_ACCESS_KEY_ID")
+    signing_secret = os.environ.get("AWS_SIGNING_SECRET_ACCESS_KEY")
+    if signing_key_id and signing_secret:
+        return signing_key_id, signing_secret
+    return access_key_id, secret_access_key
+
+
+def safe_content_type(mime_type):
+    """The declared type when the browser may render it on this origin, None otherwise"""
+    mime_type = (mime_type or "").split(";")[0].strip().lower()
+    return mime_type if mime_type in settings.PREVIEWABLE_MIME_TYPES else None
 
 
 class S3Storage(S3Boto3Storage):
@@ -39,22 +57,25 @@ class S3Storage(S3Boto3Storage):
         # Client for the server's own S3 calls (head, copy, upload, delete): straight to the storage
         # endpoint, never through the public proxy, which only lets the browser read and POST-upload.
         self.s3_client = self._client(self.aws_s3_endpoint_url)
-        # Client that signs the URLs handed to the browser
-        self.signing_client = self.s3_client
-
+        # Client that signs the URLs handed to the browser. It uses its own key when one is set, so
+        # what reaches the browser is signed by a user that can only read and write objects.
+        signing_endpoint_url = self.aws_s3_endpoint_url
         if os.environ.get("USE_MINIO") == "1" and request:
             # With MinIO the browser reaches the bucket through the proxy, so URLs are signed for the public host
             if os.environ.get("MINIO_ENDPOINT_SSL") == "1":
                 endpoint_protocol = "https"
             else:
                 endpoint_protocol = request.scheme
-            self.signing_client = self._client(f"{endpoint_protocol}://{request.get_host()}")
+            signing_endpoint_url = f"{endpoint_protocol}://{request.get_host()}"
+        self.signing_client = self._client(
+            signing_endpoint_url, *signing_credentials(self.aws_access_key_id, self.aws_secret_access_key)
+        )
 
-    def _client(self, endpoint_url):
+    def _client(self, endpoint_url, access_key_id=None, secret_access_key=None):
         return boto3.client(
             "s3",
-            aws_access_key_id=self.aws_access_key_id,
-            aws_secret_access_key=self.aws_secret_access_key,
+            aws_access_key_id=access_key_id or self.aws_access_key_id,
+            aws_secret_access_key=secret_access_key or self.aws_secret_access_key,
             region_name=self.aws_region,
             endpoint_url=endpoint_url,
             config=boto3.session.Config(signature_version="s3v4"),
@@ -112,10 +133,20 @@ class S3Storage(S3Boto3Storage):
         object_name,
         expiration=None,
         http_method="GET",
-        disposition="inline",
+        disposition="attachment",
         filename=None,
+        content_type=None,
     ):
-        """Generate a presigned URL to share an S3 object"""
+        """
+        Generate a presigned URL to share an S3 object.
+
+        ``content_type`` is the type declared for the file. The response is always served with a type the
+        browser renders safely, or as a generic binary, whatever type the stored object carries. Inline is
+        only granted to the safe types: anything else is a download.
+        """
+        content_type = safe_content_type(content_type)
+        if content_type is None:
+            disposition = "attachment"
         if expiration is None:
             expiration = self.signed_url_expiration
         content_disposition = self._get_content_disposition(disposition, filename)
@@ -126,6 +157,7 @@ class S3Storage(S3Boto3Storage):
                     "Bucket": self.aws_storage_bucket_name,
                     "Key": str(object_name),
                     "ResponseContentDisposition": content_disposition,
+                    "ResponseContentType": content_type or "application/octet-stream",
                 },
                 ExpiresIn=expiration,
                 HttpMethod=http_method,
