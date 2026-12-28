@@ -7,7 +7,6 @@ import json
 from uuid import UUID
 
 # Django imports
-from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.utils import timezone
@@ -508,19 +507,17 @@ class IntakePortalTicketAttachmentEndpoint(BaseAPIView):
         if asset is None:
             return Response({"error": "Anexo não encontrado."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Force a download for script capable types so the file can never execute
-        # on the portal's own origin. Everything else defaults to inline, so the
-        # requester can preview it, and can still opt into a download.
-        asset_mime_type = ((asset.attributes or {}).get("type") or "").split(";")[0].strip().lower()
-        is_script_capable = asset_mime_type in settings.SCRIPT_CAPABLE_MIME_TYPES
+        # The requester previews what is safe on the portal's own origin and downloads the rest: the storage
+        # turns inline into a download for every other type.
         wants_download = request.query_params.get("disposition") == "attachment"
-        disposition = "attachment" if is_script_capable or wants_download else "inline"
+        disposition = "attachment" if wants_download else "inline"
 
         storage = S3Storage(request=request)
         signed_url = storage.generate_presigned_url(
             object_name=asset.asset.name,
             disposition=disposition,
             filename=(asset.attributes or {}).get("name"),
+            content_type=(asset.attributes or {}).get("type"),
         )
         if signed_url is None:
             return Response(

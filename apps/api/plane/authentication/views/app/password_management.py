@@ -107,7 +107,7 @@ class ResetPasswordEndpoint(View):
             try:
                 id = smart_str(urlsafe_base64_decode(uidb64))
                 user = User.objects.get(id=id)
-            except (ValueError, User.DoesNotExist):
+            except (ValueError, ValidationError, User.DoesNotExist):
                 exc = AuthenticationException(
                     error_code=AUTHENTICATION_ERROR_CODES["INVALID_PASSWORD_TOKEN"],
                     error_message="INVALID_PASSWORD_TOKEN",
