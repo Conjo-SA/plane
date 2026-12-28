@@ -207,3 +207,18 @@ class TestWorkspaceFileAssetProjectScope:
             f"Got {response.status_code}: {getattr(response, 'data', None)!r}"
         )
         mock_storage.return_value.generate_presigned_url.assert_called_once()
+
+    @pytest.mark.django_db
+    def test_static_asset_passes_the_declared_type(self, api_client, workspace_logo_asset):
+        """The storage decides inline or download from the declared type, so the view has to pass it."""
+        workspace_logo_asset.attributes = {"type": "image/png"}
+        workspace_logo_asset.is_uploaded = True
+        workspace_logo_asset.save()
+
+        with mock.patch(S3_STORAGE_PATH) as mock_storage:
+            mock_storage.return_value.generate_presigned_url.return_value = "https://signed.example/logo"
+            response = api_client.get(f"/api/assets/v2/static/{workspace_logo_asset.id}/")
+
+        assert response.status_code == status.HTTP_302_FOUND
+        kwargs = mock_storage.return_value.generate_presigned_url.call_args.kwargs
+        assert (kwargs["disposition"], kwargs["content_type"]) == ("inline", "image/png")

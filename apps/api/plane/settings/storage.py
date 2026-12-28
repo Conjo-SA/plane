@@ -3,6 +3,7 @@
 # See the LICENSE file for details.
 
 # Python imports
+import logging
 import os
 import uuid
 
@@ -19,18 +20,25 @@ from plane.utils.exception_logger import log_exception
 from storages.backends.s3boto3 import S3Boto3Storage
 
 
+logger = logging.getLogger("plane.storage")
+
+
 def signing_credentials(access_key_id, secret_access_key):
     """Key pair that signs browser URLs: AWS_SIGNING_* when both are set, the server's own pair otherwise"""
     signing_key_id = os.environ.get("AWS_SIGNING_ACCESS_KEY_ID")
     signing_secret = os.environ.get("AWS_SIGNING_SECRET_ACCESS_KEY")
     if signing_key_id and signing_secret:
         return signing_key_id, signing_secret
+    if signing_key_id or signing_secret:
+        logger.warning("AWS_SIGNING_ACCESS_KEY_ID and AWS_SIGNING_SECRET_ACCESS_KEY must be set together: ignored")
     return access_key_id, secret_access_key
 
 
 def safe_content_type(mime_type):
     """The declared type when the browser may render it on this origin, None otherwise"""
-    mime_type = (mime_type or "").split(";")[0].strip().lower()
+    if not isinstance(mime_type, str):
+        return None
+    mime_type = mime_type.split(";")[0].strip().lower()
     return mime_type if mime_type in settings.PREVIEWABLE_MIME_TYPES else None
 
 
@@ -141,7 +149,7 @@ class S3Storage(S3Boto3Storage):
         Generate a presigned URL to share an S3 object.
 
         ``content_type`` is the type declared for the file. The response is always served with a type the
-        browser renders safely, or as a generic binary, whatever type the stored object carries. Inline is
+        browser renders safely, or as a generic binary. Inline is
         only granted to the safe types: anything else is a download.
         """
         content_type = safe_content_type(content_type)

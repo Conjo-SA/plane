@@ -5,7 +5,7 @@
 import os
 from unittest.mock import Mock, patch
 import pytest
-from plane.settings.storage import S3Storage
+from plane.settings.storage import S3Storage, signing_credentials
 
 
 @pytest.mark.unit
@@ -292,6 +292,14 @@ class TestS3StorageMinioEndpoints:
         keys = {call.kwargs["aws_access_key_id"] for call in mock_boto3.client.call_args_list}
         assert keys == {"test-key"}
 
+    def test_incomplete_signing_key_is_logged(self):
+        with (
+            patch.dict(os.environ, {"AWS_SIGNING_ACCESS_KEY_ID": "signer"}, clear=True),
+            patch("plane.settings.storage.logger") as mock_logger,
+        ):
+            assert signing_credentials("a", "b") == ("a", "b")
+        mock_logger.warning.assert_called_once()
+
     @patch.dict(
         os.environ,
         {**MINIO_ENV, "AWS_SIGNING_ACCESS_KEY_ID": "signer", "AWS_SIGNING_SECRET_ACCESS_KEY": "signer-secret"},
@@ -304,7 +312,7 @@ class TestS3StorageMinioEndpoints:
 
 @pytest.mark.unit
 class TestS3StorageServedContentType:
-    """The browser gets a safe type or a generic download, whatever type the stored object carries"""
+    """The browser gets a safe type or a generic download"""
 
     @staticmethod
     def _params(**kwargs):
@@ -319,7 +327,8 @@ class TestS3StorageServedContentType:
         assert params["ResponseContentType"] == content_type.split(";")[0].lower()
 
     @pytest.mark.parametrize(
-        "content_type", ["text/html", "image/svg+xml", "text/xml", "text/javascript", "application/json", "", None]
+        "content_type",
+        ["text/html", "image/svg+xml", "text/xml", "text/javascript", "application/json", "", None, 1, ["image/png"]],
     )
     def test_other_types_are_downloaded_as_generic_binary(self, content_type):
         params = self._params(disposition="inline", content_type=content_type)
